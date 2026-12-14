@@ -158,6 +158,8 @@ def test_memory_modes_separate_updates_from_retrieval() -> None:
     torch.testing.assert_close(
         _first_fast_weight(frozen_memory), _first_fast_weight(initial_memory)
     )
+    assert initial_memory.output_query_history is not None
+    assert frozen_memory.output_query_history is not None
     assert not torch.equal(frozen_memory.output_query_history, initial_memory.output_query_history)
     assert disabled_memory is initial_memory
     assert not torch.equal(adaptive.logits, disabled.logits)

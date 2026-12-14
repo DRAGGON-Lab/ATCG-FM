@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import torch
+from synbiotorch.models.titans import NeuralMemory, NeuralMemoryState
 from torch import Tensor
 
 from atcg.models.config import TitansMemorySpec
 from atcg.models.mixers.base import MixerOutput, SequenceMixer, fresh_state_batch
 from atcg.models.state import RecurrentState, SegmentExecution, StateBatch
-from atcg.models.titans.memory import MemoryStepOutput, NeuralMemory
-from atcg.models.titans.state import NeuralMemoryState
+from atcg.models.titans.diagnostics import observe_frozen_gates, observe_gates
 
 
 class TitansMemoryMixer(SequenceMixer):
@@ -24,10 +26,12 @@ class TitansMemoryMixer(SequenceMixer):
             alpha_initial=spec.alpha_initial,
             eta_initial=spec.eta_initial,
             theta_initial=spec.theta_initial,
+            silu_projection=True,
         )
 
     def initial_state(self) -> RecurrentState:
-        return self.memory.initial_state()
+        state = self.memory.initial_state()
+        return replace(state, output_query_history=torch.zeros_like(state.query_history))
 
     def forward(self, hidden_states: Tensor) -> Tensor:
         if hidden_states.ndim != 3:
@@ -57,26 +61,28 @@ class TitansMemoryMixer(SequenceMixer):
         if execution.memory_mode == "disabled":
             return MixerOutput(torch.zeros_like(hidden_states), states)
 
-        rows: list[MemoryStepOutput] = []
-        create_graph = self.training and torch.is_grad_enabled()
-        for row, state in enumerate(states):
-            if not isinstance(state, NeuralMemoryState):
-                raise TypeError("TITANS memory mixer requires NeuralMemoryState per row")
-            rows.append(
-                self.memory.update_and_read(
+        rows: list[Tensor] = []
+        next_states: list[NeuralMemoryState] = []
+        inputs = hidden_states * execution.valid_mask.unsqueeze(-1)
+        adaptive = execution.memory_mode == "adaptive"
+        with observe_gates(self.memory) as diagnostics:
+            if not adaptive:
+                observe_frozen_gates(self.memory, inputs)
+            for row, state in enumerate(states):
+                if not isinstance(state, NeuralMemoryState):
+                    raise TypeError("TITANS memory mixer requires NeuralMemoryState per row")
+                next_state, retrieval = self.memory.update_and_read(
                     state,
-                    hidden_states[row],
+                    inputs[row],
                     valid_mask=execution.valid_mask[row],
-                    update_memory=execution.memory_mode == "adaptive",
-                    create_graph=create_graph,
+                    query_history=state.query_history,
+                    update_memory=adaptive,
+                    create_graph=self.training and torch.is_grad_enabled(),
                 )
-            )
+                rows.append(retrieval)
+                next_states.append(next_state)
         return MixerOutput(
-            hidden_states=torch.stack([row.retrieval for row in rows]).to(hidden_states),
-            states=tuple(row.state for row in rows),
-            diagnostics={
-                "memory_alpha": torch.stack([row.mean_alpha for row in rows]).mean(),
-                "memory_eta": torch.stack([row.mean_eta for row in rows]).mean(),
-                "memory_theta": torch.stack([row.mean_theta for row in rows]).mean(),
-            },
+            hidden_states=torch.stack(rows).to(hidden_states),
+            states=tuple(next_states),
+            diagnostics=diagnostics,
         )

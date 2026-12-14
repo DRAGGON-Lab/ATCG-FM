@@ -1,6 +1,5 @@
-"""TITANS neural-memory primitives and Memory-as-Context block."""
+"""ATCG-FM adapters for synbio-torch's TITANS blocks and neural memory."""
 
-from atcg.models.titans.memory import NeuralMemory, PaperResidualMemory
-from atcg.models.titans.state import NeuralMemoryState
+from synbiotorch.models.titans import NeuralMemory, NeuralMemoryState, PaperResidualMemory
 
 __all__ = ["NeuralMemory", "NeuralMemoryState", "PaperResidualMemory"]

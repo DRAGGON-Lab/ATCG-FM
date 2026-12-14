@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.optim import AdamW
 
-from atcg.models import GenomicLanguageModel, attention_tiny
+from atcg.models import GenomicLanguageModel, attention_tiny, titans_mac_tiny
 from atcg.runtime import TrainingState, load_checkpoint, save_checkpoint
 
 
@@ -79,3 +79,38 @@ def test_checkpoint_round_trips_experiment_resume_state(tmp_path: Path) -> None:
         "dataset_fingerprint": "abc",
         "global_batch_index": 7,
     }
+
+
+def test_restore_original_mac_weights_and_optimizer_order(tmp_path: Path) -> None:
+    config = titans_mac_tiny(16, d_model=8, n_layers=1, n_heads=2, segment_length=4)
+    original = GenomicLanguageModel(config)
+    # In the original block the two norms preceded memory in the parameter list.
+    weights = original.state_dict()
+    norms = ["blocks.0.mac.input_norm.weight", "blocks.0.mac.memory_norm.weight"]
+    names = [name for name in weights if name not in norms]
+    start = names.index("blocks.0.mac.position_embeddings") + 1
+    names[start:start] = norms
+    params = dict(original.named_parameters())
+    optimizer = AdamW([params[name] for name in names])
+    for i, name in enumerate(names):
+        params[name].grad = torch.full_like(params[name], float(i + 1))
+    optimizer.step()
+
+    path = save_checkpoint(tmp_path / "mac.pt", model=original, optimizer=optimizer)
+    payload = torch.load(path, weights_only=True)
+    payload["model_state"] = {
+        name.replace(".mac.", ".")
+        .replace(".mlp_in.", ".mlp.input_projection.")
+        .replace(".mlp_out.", ".mlp.output_projection."): weights[name]
+        for name in names
+    }
+    torch.save(payload, path)
+
+    restored = GenomicLanguageModel(config)
+    restored_optimizer = AdamW(restored.parameters())
+    load_checkpoint(path, model=restored, optimizer=restored_optimizer)
+    torch.testing.assert_close(restored.state_dict(), original.state_dict())
+    for name, param in restored.named_parameters():
+        torch.testing.assert_close(
+            restored_optimizer.state[param]["exp_avg"], optimizer.state[params[name]]["exp_avg"]
+        )

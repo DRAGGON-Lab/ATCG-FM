@@ -7,13 +7,14 @@ from dataclasses import dataclass, field
 from typing import cast
 
 import torch
+from synbiotorch.models.titans import NeuralMemory, NeuralMemoryState
 from torch import Tensor, nn
 from torch.nn import functional as F
 
 from atcg.models.block import SequenceBlock, build_block
 from atcg.models.config import ModelConfig
 from atcg.models.state import MemoryMode, ModelState, RecurrentState, SegmentExecution
-from atcg.models.titans.state import NeuralMemoryState
+from atcg.models.titans.state import restore_memory_state
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,8 +52,16 @@ class GenomicLanguageModel(nn.Module):
             if config.tie_embeddings
             else nn.Linear(config.d_model, config.vocab_size, bias=False)
         )
-        self.apply(self._initialize)
-        self._restore_special_initialization()
+        # synbio-torch initializes the update heads to the requested gate priors.
+        gate_heads = {
+            head
+            for memory in self.modules()
+            if isinstance(memory, NeuralMemory)
+            for head in memory.gates.heads.values()
+        }
+        for module in self.modules():
+            if module not in gate_heads:
+                self._initialize(module)
 
     @staticmethod
     def _initialize(module: nn.Module) -> None:
@@ -62,13 +71,6 @@ class GenomicLanguageModel(nn.Module):
                 nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
-
-    def _restore_special_initialization(self) -> None:
-        from atcg.models.titans.memory import NeuralMemory
-
-        for module in self.modules():
-            if isinstance(module, NeuralMemory):
-                module.reset_update_mechanism()
 
     def initial_state(self) -> ModelState:
         return ModelState(
@@ -96,9 +98,7 @@ class GenomicLanguageModel(nn.Module):
             elif isinstance(expected, NeuralMemoryState):
                 if not isinstance(raw_state, Mapping):
                     raise TypeError(f"stateful block {index} requires a mapping")
-                restored.append(
-                    NeuralMemoryState.from_state_dict(cast(Mapping[str, object], raw_state))
-                )
+                restored.append(restore_memory_state(cast(Mapping[str, object], raw_state)))
             else:
                 raise TypeError(f"unsupported recurrent state type at block {index}")
         return ModelState(tuple(restored))
@@ -198,9 +198,9 @@ class GenomicLanguageModel(nn.Module):
                 tensors = (
                     *block_state.fast_weights.values(),
                     *block_state.surprise.values(),
-                    block_state.context_query_history,
+                    block_state.query_history,
                     block_state.output_query_history,
                     block_state.write_history,
                 )
-                total += sum(tensor.numel() for tensor in tensors)
+                total += sum(tensor.numel() for tensor in tensors if tensor is not None)
         return total
