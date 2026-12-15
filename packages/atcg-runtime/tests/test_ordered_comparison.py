@@ -178,11 +178,15 @@ def test_weighted_stream_end(microbatch: int) -> None:
         pad_id=tok.pad_id,
         segment_length=4,
         config=OrderedComparisonConfig(
-            global_batch_size=2, microbatch_size=microbatch, precision="float32", device="cpu"
+            global_batch_size=2,
+            microbatch_size=microbatch,
+            precision="float32",
+            device="cpu",
+            gradient_clip_norm=None,
         ),
     )
     batch = next(data.iter_batches(2))
-    losses = []
+    losses: list[torch.Tensor] = []
     for horizon in batch:
         for segment in horizon.segments:
             logits = model.forward_segment(torch.tensor([segment.input_ids]), None).logits
@@ -191,10 +195,33 @@ def test_weighted_stream_end(microbatch: int) -> None:
                     logits[0], torch.tensor(segment.target_ids), reduction="none"
                 ).unbind()
             )
-    expected = (sum(losses) + 7 * (losses[5] + losses[7])) / 22
+    expected = (torch.stack(losses).sum() + 7 * (losses[5] + losses[7])) / 22
+    grads = torch.autograd.grad(expected, tuple(model.parameters()))
     for bad in (0, -1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="weight"):
             trainer.train_global_batch(batch, final_target_weight=bad)
     metrics = trainer.train_global_batch(batch, final_target_weight=8)
     assert metrics.loss == pytest.approx(float(expected.detach()), abs=1e-5)
     assert metrics.tokens == metrics.tokens_seen == 8
+    for param, reference in zip(model.parameters(), grads, strict=True):
+        torch.testing.assert_close(param.grad, reference, atol=1e-6, rtol=1e-5)
+
+
+def test_intermediate_horizon_is_unweighted() -> None:
+    tokenizer, data = _dataset()
+    batch = next(data.iter_batches(2))
+    assert not any(h.stream_end for h in batch)
+    losses: list[float] = []
+    for weight in (1, 32):
+        torch.manual_seed(17)
+        model = GenomicLanguageModel(
+            attention_tiny(tokenizer.vocab_size, d_model=8, n_heads=2, n_layers=1, max_seq_len=4)
+        )
+        trainer = OrderedComparisonTrainer(
+            model,
+            pad_id=tokenizer.pad_id,
+            segment_length=4,
+            config=OrderedComparisonConfig(global_batch_size=2, precision="float32", device="cpu"),
+        )
+        losses.append(trainer.train_global_batch(batch, final_target_weight=weight).loss)
+    assert losses[0] == pytest.approx(losses[1])
