@@ -28,6 +28,9 @@ jobs:
       - name: Install Python
         run: uv python install
 
+      - name: Install Rust for synbio-torch
+        run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+
       - name: Install workspace
         run: uv sync --locked --all-groups
 

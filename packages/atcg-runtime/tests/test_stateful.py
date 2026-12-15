@@ -1,10 +1,10 @@
 from pathlib import Path
 
 import torch
+from synbiotorch.models.titans import NeuralMemoryState
 from torch.optim import AdamW
 
 from atcg.models import GenomicLanguageModel, titans_memory_tiny
-from atcg.models.titans import NeuralMemoryState
 from atcg.runtime import (
     StatefulTrainer,
     StreamStateStore,

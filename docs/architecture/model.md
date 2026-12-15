@@ -38,12 +38,21 @@ Adaptive updates use input-dependent decay (`alpha`), surprise momentum (`eta`),
 learning-rate (`theta`) gates. `adaptive`, `frozen`, and `disabled` modes distinguish online
 writes, fixed memory retrieval, and a bypassed memory branch.
 
-`TitansMACBlock` reads incoming memory, applies causal attention to
-`[persistent; retrieval; current segment]`, writes attention-selected information, and
-causally retrieves from the post-update memory at each position through a learned output
-gate. Its manual attention implementation is intentional: PyTorch's CPU flash-attention
-backward does not currently provide the second-order derivative required to meta-learn
-through the fast-weight update.
+## TITANS implementation
+
+ATCG-FM uses two components from `synbiotorch.models.titans` at the revision locked by
+uv. `TitansMemoryMixer` calls `NeuralMemory` with SiLU projections and a separate history
+for post-write reads. `TitansMACBlock` runs `GatedMACBlock` once per stream, sharing the
+same weights across rows. The block attends to persistent tokens, retrieved memory, and
+the current segment, then gates a second read after each causal write. Both components
+require a projection kernel of at least two positions.
+
+ATCG-FM owns batch masks, stream identity, the block schedule, and diagnostic aggregation.
+It maps `disabled` to the shared block's `none` mode. Custom RMSNorm epsilon and SwiGLU
+width apply to the shared block. Evaluation and zero-dropout training use its forward
+method directly. For nonzero MAC dropout, ATCG-FM uses the same parameters, attention
+mask, and neural memory scan with batched dropout on attention probabilities, the SwiGLU
+activation, and the three residual branches.
 
 ## Ordered training
 
@@ -64,6 +73,10 @@ the `ordered_segment_causal_v1` execution format. It may contain active stream s
 gradient-scaler state, CUDA RNG state, and a fingerprinted ordered-data cursor in addition
 to static model and optimizer parameters. The loader retains schema-3 inference support;
 exact interrupted comparison training requires schema 4 and a matching dataset fingerprint.
+When loading a MAC checkpoint from before the synbio-torch integration, the runtime maps
+the old parameter names and reorders optimizer slots for ATCG-FM's single parameter group.
+Restoring that optimizer requires the target model. Stream checkpoints retain their
+versioned history fields.
 
 Independent-sequence inference is owned by `atcg-runtime`. Its shared forward path resets
 state per call, pads each stateful segment with an explicit validity mask, carries detached

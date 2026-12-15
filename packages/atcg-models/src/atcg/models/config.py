@@ -55,6 +55,11 @@ class HyenaLISpec:
         _positive("hyena_li filter_hidden_size", self.filter_hidden_size)
 
 
+def _validate_projection_kernel(size: int) -> None:
+    if size < 2:
+        raise ValueError("TITANS projection_kernel_size must be at least two")
+
+
 @dataclass(frozen=True, slots=True)
 class TitansMemorySpec:
     """TITANS neural long-term memory used inside the standard block shell."""
@@ -68,7 +73,7 @@ class TitansMemorySpec:
 
     def __post_init__(self) -> None:
         _positive("TITANS memory expansion_factor", self.expansion_factor)
-        _positive("TITANS memory projection_kernel_size", self.projection_kernel_size)
+        _validate_projection_kernel(self.projection_kernel_size)
         for name, value in (
             ("alpha_initial", self.alpha_initial),
             ("eta_initial", self.eta_initial),
@@ -120,9 +125,9 @@ class TitansMACBlockSpec:
             ("TITANS MAC segment_length", self.segment_length),
             ("TITANS MAC persistent_tokens", self.persistent_tokens),
             ("TITANS MAC memory_expansion_factor", self.memory_expansion_factor),
-            ("TITANS MAC projection_kernel_size", self.projection_kernel_size),
         ):
             _positive(name, value)
+        _validate_projection_kernel(self.projection_kernel_size)
         for name, value in (
             ("alpha_initial", self.alpha_initial),
             ("eta_initial", self.eta_initial),

@@ -5,9 +5,10 @@ organized around explicit mixer-level and whole-block substitution boundaries so
 convolution, recurrence, composite attention-memory blocks, and neural fast weights can be
 studied without hiding their mathematics behind a training framework.
 
-The native model supports attention and Evo 2-inspired Hyena controls, TITANS neural memory
-inside the shared standard block shell, and complete TITANS Memory-as-Context blocks with
-explicit per-stream state.
+The model supports attention and Evo 2-inspired Hyena controls. ATCG-FM uses
+[synbio-torch](https://github.com/DRAGGON-Lab/synbio-torch) for both the TITANS neural
+memory mixer and the gated Memory-as-Context block. The [model architecture](docs/architecture/model.md)
+describes how these components fit into mixed schedules with explicit per-stream state.
 
 ## Workspace
 
@@ -20,7 +21,9 @@ The uv workspace contains six packages:
 - `atcg-runtime`: training, validation, checkpointing, scoring, and generation.
 - `atcg-eval`: strict, provenance-rich evaluation built on GFMBench-API.
 
-The core workspace supports Python 3.12 and 3.13.
+The core workspace supports Python 3.12 and 3.13. Install Git and Rust 1.93 or newer
+before the first sync. uv builds the native extension from the synbio-torch revision
+pinned in `packages/atcg-models/pyproject.toml`.
 
 Install all development dependencies and run the test suite with:
 
@@ -29,8 +32,7 @@ uv sync
 uv run pytest
 ```
 
-Evaluation is a separate dependency group because GFMBench brings dataset, Transformers,
-and scientific Python dependencies that model development does not otherwise need:
+The optional evaluation group adds GFMBench and its dataset and scoring dependencies.
 
 ```console
 uv sync --group eval

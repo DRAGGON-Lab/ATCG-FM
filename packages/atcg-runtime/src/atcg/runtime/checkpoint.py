@@ -9,7 +9,7 @@ from typing import cast
 import torch
 from torch.optim import Optimizer
 
-from atcg.models import GenomicLanguageModel, ModelConfig
+from atcg.models import GenomicLanguageModel, ModelConfig, TitansMACBlockSpec
 from atcg.runtime.training_state import TrainingState
 
 CHECKPOINT_SCHEMA_VERSION = 4
@@ -72,6 +72,48 @@ def save_checkpoint(
     return destination
 
 
+def _restore_mac_layout(
+    weights: dict[str, torch.Tensor],
+    model: GenomicLanguageModel | None,
+    config: ModelConfig,
+    optimizer_state: dict[str, object] | None,
+) -> dict[str, torch.Tensor]:
+    """Map pre-synbio-torch MAC checkpoints, including positional AdamW slots."""
+    prefixes = {
+        f"blocks.{index}."
+        for index, spec in enumerate(config.blocks)
+        if isinstance(spec, TitansMACBlockSpec) and f"blocks.{index}.persistent_tokens" in weights
+    }
+    if not prefixes:
+        return weights
+
+    renamed: dict[str, torch.Tensor] = {}
+    for name, tensor in weights.items():
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                suffix = name.removeprefix(prefix)
+                suffix = suffix.replace("mlp.input_projection.", "mlp_in.")
+                suffix = suffix.replace("mlp.output_projection.", "mlp_out.")
+                name = prefix + "mac." + suffix
+                break
+        renamed[name] = tensor
+
+    if optimizer_state is not None:
+        if model is None:
+            raise ValueError("restoring an older MAC optimizer requires its model")
+        # ATCG trainers use one group in model.parameters() order. The shared
+        # MAC registers its memory before the input norms, changing that order.
+        groups = cast(list[dict[str, object]], optimizer_state["param_groups"])
+        parameters = dict(model.named_parameters())
+        previous = [name for name in renamed if name in parameters]
+        if len(groups) != 1 or len(previous) != len(parameters):
+            raise ValueError("cannot infer optimizer parameter order for this MAC checkpoint")
+        slots = cast(list[int], groups[0]["params"])
+        by_name = dict(zip(previous, slots, strict=True))
+        groups[0]["params"] = [by_name[name] for name in parameters]
+    return renamed
+
+
 def load_checkpoint(
     path: str | Path,
     *,
@@ -99,18 +141,25 @@ def load_checkpoint(
     if not isinstance(raw_config, dict):
         raise ValueError("checkpoint does not contain a model configuration")
     model_config = ModelConfig.from_dict(cast(dict[str, object], raw_config))
-    if model is not None:
-        if model.config != model_config:
-            raise ValueError("checkpoint model configuration does not match the target model")
+    optimizer_state = payload.get("optimizer_state")
+    if optimizer is not None and not isinstance(optimizer_state, dict):
+        raise ValueError("checkpoint does not contain optimizer state")
+    if model is not None and model.config != model_config:
+        raise ValueError("checkpoint model configuration does not match the target model")
+    if model is not None or optimizer is not None:
         model_state = payload.get("model_state")
         if not isinstance(model_state, dict):
             raise ValueError("checkpoint does not contain model weights")
-        model.load_state_dict(cast(dict[str, torch.Tensor], model_state), strict=True)
+        weights = _restore_mac_layout(
+            cast(dict[str, torch.Tensor], model_state),
+            model,
+            model_config,
+            cast(dict[str, object], optimizer_state) if optimizer is not None else None,
+        )
+        if model is not None:
+            model.load_state_dict(weights, strict=True)
 
-    optimizer_state = payload.get("optimizer_state")
     if optimizer is not None:
-        if not isinstance(optimizer_state, dict):
-            raise ValueError("checkpoint does not contain optimizer state")
         optimizer.load_state_dict(cast(dict[str, object], optimizer_state))
 
     raw_training_state = payload.get("training_state")
@@ -131,10 +180,10 @@ def load_checkpoint(
         cuda_rng_state = payload.get("cuda_rng_state")
         if torch.cuda.is_available() and cuda_rng_state is not None:
             if not isinstance(cuda_rng_state, list) or not all(
-                isinstance(value, torch.Tensor) for value in cuda_rng_state
+                isinstance(value, torch.Tensor) for value in cast(list[object], cuda_rng_state)
             ):
                 raise ValueError("checkpoint CUDA RNG state is invalid")
-            torch.cuda.set_rng_state_all(cuda_rng_state)
+            torch.cuda.set_rng_state_all(cast(list[torch.Tensor], cuda_rng_state))
 
     raw_metadata = payload.get("metadata", {})
     if not isinstance(raw_metadata, dict):
@@ -173,7 +222,9 @@ def _optional_mapping(payload: Mapping[str, object], name: str) -> Mapping[str, 
     value = payload.get(name)
     if value is None:
         return None
-    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+    if not isinstance(value, dict) or not all(
+        isinstance(key, str) for key in cast(dict[object, object], value)
+    ):
         raise TypeError(f"checkpoint {name} must be a string-keyed mapping or null")
     return cast(dict[str, object], value)
 

@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, Self, runtime_checkable
 
 import torch
+from synbiotorch.models.titans import NeuralMemoryState
 from torch import Tensor
+
+from atcg.models.titans.state import memory_state_dict
 
 type MemoryMode = Literal["adaptive", "frozen", "disabled"]
 
@@ -57,10 +60,13 @@ class ModelState:
         )
 
     def state_dict(self) -> dict[str, object]:
-        return {
-            "format_version": 1,
-            "blocks": [state.state_dict() if state is not None else None for state in self.blocks],
-        }
+        blocks: list[dict[str, object] | None] = []
+        for state in self.blocks:
+            if isinstance(state, NeuralMemoryState):
+                blocks.append(memory_state_dict(state))
+            else:
+                blocks.append(state.state_dict() if state is not None else None)
+        return {"format_version": 1, "blocks": blocks}
 
 
 @dataclass(frozen=True, slots=True)

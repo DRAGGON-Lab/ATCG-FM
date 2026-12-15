@@ -1,5 +1,6 @@
 import pytest
 import torch
+from synbiotorch.models.titans import NeuralMemoryState
 
 from atcg.models import (
     GenomicLanguageModel,
@@ -10,7 +11,6 @@ from atcg.models import (
     titans_mac_tiny,
     titans_memory_tiny,
 )
-from atcg.models.titans import NeuralMemoryState
 
 MODEL_CONFIGS = [
     attention_tiny(vocab_size=20, d_model=16, n_heads=4, n_layers=4, max_seq_len=16),
@@ -158,6 +158,8 @@ def test_memory_modes_separate_updates_from_retrieval() -> None:
     torch.testing.assert_close(
         _first_fast_weight(frozen_memory), _first_fast_weight(initial_memory)
     )
+    assert initial_memory.output_query_history is not None
+    assert frozen_memory.output_query_history is not None
     assert not torch.equal(frozen_memory.output_query_history, initial_memory.output_query_history)
     assert disabled_memory is initial_memory
     assert not torch.equal(adaptive.logits, disabled.logits)
