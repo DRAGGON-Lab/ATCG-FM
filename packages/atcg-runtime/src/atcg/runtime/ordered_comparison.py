@@ -279,7 +279,16 @@ class OrderedComparisonTrainer:
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "float16")
         self.model.to(self.device)
 
-    def train_global_batch(self, horizons: Sequence[LanguageModelHorizon]) -> OrderedStepMetrics:
+    def train_global_batch(
+        self, horizons: Sequence[LanguageModelHorizon], *, final_target_weight: float = 1.0
+    ) -> OrderedStepMetrics:
+        """Weight the last real target of each ending stream, including EOS if present.
+
+        Loss uses the sum of weights across the global batch. Token counts always
+        describe actual exposure. Callers must persist the objective with their run.
+        """
+        if not math.isfinite(final_target_weight) or final_target_weight <= 0:
+            raise ValueError("final target weight must be positive and finite")
         if not horizons:
             raise ValueError("global batch must not be empty")
         if len(horizons) > self.config.global_batch_size:
@@ -290,6 +299,8 @@ class OrderedComparisonTrainer:
         )
         if token_count == 0:
             raise ValueError("global batch contains no targets")
+        endings = sum(h.stream_end for h in horizons)
+        denominator = token_count - endings + final_target_weight * endings
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         total_nll_value = 0.0
@@ -331,15 +342,24 @@ class OrderedComparisonTrainer:
                         output.logits.reshape(-1, output.logits.shape[-1]),
                         targets.reshape(-1),
                         ignore_index=TARGET_IGNORE_ID,
-                        reduction="sum",
+                        reduction="sum" if final_target_weight == 1.0 else "none",
                     )
+                    if final_target_weight != 1.0:
+                        # Collation right-pads each segment. A horizon can end mid-stream.
+                        weights = torch.ones_like(segment_nll).view_as(targets)
+                        for row, index in enumerate(indices):
+                            horizon = values[index]
+                            if horizon.stream_end and segment_index == len(horizon.segments) - 1:
+                                last = len(horizon.segments[-1].target_ids) - 1
+                                weights[row, last] = final_target_weight
+                        segment_nll = (segment_nll * weights.flatten()).sum()
                     local_nll = segment_nll if local_nll is None else local_nll + segment_nll
                     for local_index, batch_index in enumerate(indices):
                         carried[batch_index] = output.states[local_index]
             if local_nll is None:
                 raise ValueError("microbatch contains no targets")
             total_nll_value += float(local_nll.detach().item())
-            self.scaler.scale(local_nll / token_count).backward()
+            self.scaler.scale(local_nll / denominator).backward()
             self.state_store.commit(batch.stream_ids, tuple(carried), batch.stream_ends)
 
         self.scaler.unscale_(self.optimizer)
@@ -357,7 +377,7 @@ class OrderedComparisonTrainer:
         )
         return OrderedStepMetrics(
             step=self.state.step,
-            loss=total_nll_value / token_count,
+            loss=total_nll_value / denominator,
             gradient_norm=gradient_norm,
             tokens=token_count,
             tokens_seen=self.state.tokens_seen,
