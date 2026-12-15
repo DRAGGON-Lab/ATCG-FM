@@ -1,5 +1,6 @@
 import pytest
 import torch
+from synbiotorch.models.titans import NeuralMemoryState
 
 from atcg.models import (
     GenomicLanguageModel,
@@ -10,7 +11,6 @@ from atcg.models import (
     titans_mac_tiny,
     titans_memory_tiny,
 )
-from atcg.models.titans import NeuralMemoryState
 
 MODEL_CONFIGS = [
     attention_tiny(vocab_size=20, d_model=16, n_heads=4, n_layers=4, max_seq_len=16),
