@@ -157,3 +157,71 @@ def test_profile_selection_uses_capacity_after_budget_filters() -> None:
     )
 
     assert selected.profile_id == "medium"
+
+
+@pytest.mark.parametrize("microbatch", [1, 2])
+def test_weighted_stream_end(microbatch: int) -> None:
+    tok = FixedAlphabetTokenizer(alphabet="0123")
+    data = OrderedCausalStreamDataset(
+        [SequenceRecord("a", "012301"), SequenceRecord("b", "23")],
+        tok,
+        segment_length=4,
+        gradient_horizon=2,
+        include_bos=True,
+        include_eos=False,
+    )
+    model = GenomicLanguageModel(
+        attention_tiny(tok.vocab_size, d_model=8, n_heads=2, n_layers=1, max_seq_len=4)
+    )
+    trainer = OrderedComparisonTrainer(
+        model,
+        pad_id=tok.pad_id,
+        segment_length=4,
+        config=OrderedComparisonConfig(
+            global_batch_size=2,
+            microbatch_size=microbatch,
+            precision="float32",
+            device="cpu",
+            gradient_clip_norm=None,
+        ),
+    )
+    batch = next(data.iter_batches(2))
+    losses: list[torch.Tensor] = []
+    for horizon in batch:
+        for segment in horizon.segments:
+            logits = model.forward_segment(torch.tensor([segment.input_ids]), None).logits
+            losses.extend(
+                torch.nn.functional.cross_entropy(
+                    logits[0], torch.tensor(segment.target_ids), reduction="none"
+                ).unbind()
+            )
+    expected = (torch.stack(losses).sum() + 7 * (losses[5] + losses[7])) / 22
+    grads = torch.autograd.grad(expected, tuple(model.parameters()))
+    for bad in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="weight"):
+            trainer.train_global_batch(batch, final_target_weight=bad)
+    metrics = trainer.train_global_batch(batch, final_target_weight=8)
+    assert metrics.loss == pytest.approx(float(expected.detach()), abs=1e-5)
+    assert metrics.tokens == metrics.tokens_seen == 8
+    for param, reference in zip(model.parameters(), grads, strict=True):
+        torch.testing.assert_close(param.grad, reference, atol=1e-6, rtol=1e-5)
+
+
+def test_intermediate_horizon_is_unweighted() -> None:
+    tokenizer, data = _dataset()
+    batch = next(data.iter_batches(2))
+    assert not any(h.stream_end for h in batch)
+    losses: list[float] = []
+    for weight in (1, 32):
+        torch.manual_seed(17)
+        model = GenomicLanguageModel(
+            attention_tiny(tokenizer.vocab_size, d_model=8, n_heads=2, n_layers=1, max_seq_len=4)
+        )
+        trainer = OrderedComparisonTrainer(
+            model,
+            pad_id=tokenizer.pad_id,
+            segment_length=4,
+            config=OrderedComparisonConfig(global_batch_size=2, precision="float32", device="cpu"),
+        )
+        losses.append(trainer.train_global_batch(batch, final_target_weight=weight).loss)
+    assert losses[0] == pytest.approx(losses[1])
