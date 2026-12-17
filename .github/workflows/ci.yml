@@ -46,6 +46,9 @@ jobs:
       - name: Test
         run: uv run --all-groups pytest packages tests
 
+      - name: Synthetic memory operator checks
+        run: PYTHONPATH=benchmarks uv run --all-groups pytest benchmarks/test_sail_memory.py
+
   model-locks:
     runs-on: ubuntu-latest
     strategy:
